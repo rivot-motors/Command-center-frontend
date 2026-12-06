@@ -26,7 +26,7 @@ const statusStyles = {
   CLOSED: { bg: "#0b0b0b", color: "#9CA3AF" },
 };
 
-const API_BASE = "https://sb.rivotmotors.com/api/tickets";
+const API_BASE = "https://cc.rivotmotors.com/api/tickets";
 
 // https://103.174.148.224:8084/api/tickets
 const THEME = {
@@ -97,7 +97,7 @@ function RaiseTicketForm(props) {
   useEffect(() => {
     async function loadData() {
       try {
-        const res = await fetch("https://ble.nerdherdlab.com/all_vinfetch.php");
+        const res = await fetch("https://cc.rivotmotors.com/all_vinfetch.php");
         const json = await res.json();
         setAllCustomers(json.vehicles || []);
       } catch (err) {
@@ -459,7 +459,6 @@ useEffect(() => {
   </div>
 </div>
 
-
       {/* FORM */}
       <form
       onSubmit={handleCreateTicket}
@@ -704,7 +703,7 @@ async function loadTickets() {
   setError(null);
 
   try {
-    const res = await fetch("https://sb.rivotmotors.com/api/tickets");
+    const res = await fetch("https://cc.rivotmotors.com/api/tickets");
     if (!res.ok) throw new Error(`GET failed: ${res.status}`);
 
     const data = await res.json();
@@ -761,7 +760,7 @@ async function loadTickets() {
   // updateTicket: call server and update local tickets state
 const updateTicket = async (id, payload) => {
   try {
-    const res = await fetch(`https://sb.rivotmotors.com/api/tickets/${id}`, {
+    const res = await fetch(`https://cc.rivotmotors.com/api/tickets/${id}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -1742,7 +1741,7 @@ const [deleting, setDeleting] = useState(false);
 
 
   const scrollRef = useRef(null);
-  const API_BASE = "https://sb.rivotmotors.com";
+  const API_BASE = "https://cc.rivotmotors.com";
 
 const [showClosePopup, setShowClosePopup] = useState(false);
 

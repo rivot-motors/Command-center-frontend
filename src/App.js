@@ -14,7 +14,9 @@ function App() {
           path="/dashboard"
           element={
             <ProtectedRoute>
+              <ProtectedRoute>
               <RealTimeChart />
+             </ProtectedRoute>
              </ProtectedRoute>
           }
         />

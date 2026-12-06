@@ -8,6 +8,57 @@ import {
 } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
+import { Activity, BatteryCharging, Clock, Gauge, Zap } from "lucide-react";
+
+// Convert a UTC time value into the Indian 12-hour IST format
+// "DD-MM-YYYY hh:mm:ss AM/PM" (e.g. 22-10-2026 09:35:34 AM).
+const formatIndianTime = (value) => {
+  if (value === null || value === undefined || value === "") return "-";
+  const str = String(value).trim();
+  const hasTz = /(Z|[+-]\d{2}:\d{2})$/.test(str);
+  const hasT = str.includes("T");
+  const iso = hasT ? str : str.replace(" ", "T") + (hasTz ? "" : "Z");
+  const date = new Date(iso);
+  if (isNaN(date.getTime())) return str;
+  const dateParts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-IN", {
+      timeZone: "Asia/Kolkata",
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+    })
+      .formatToParts(date)
+      .filter((p) => p.type !== "literal")
+      .map((p) => [p.type, p.value])
+  );
+  const timeParts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-IN", {
+      timeZone: "Asia/Kolkata",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: true,
+    })
+      .formatToParts(date)
+      .filter((p) => p.type !== "literal")
+      .map((p) => [p.type, p.value])
+  );
+  return (
+    `${dateParts.day}-${dateParts.month}-${dateParts.year} ` +
+    `${timeParts.hour}:${timeParts.minute}:${timeParts.second} ` +
+    `${(timeParts.dayPeriod || "").toUpperCase()}`
+  );
+};
+
+// Short IST clock for the HUD tile: "09:35:34 AM".
+// Falls back to "--" when the timestamp is missing or invalid.
+const formatHudTime = (value) => {
+  const full = formatIndianTime(value);
+  if (!full || full === "-") return "--";
+  const parts = full.split(" ");
+  if (parts.length < 3) return full;
+  return `${parts[1]} ${parts[2]}`;
+};
 
 // Fix leaflet default icon warnings
 delete L.Icon.Default.prototype._getIconUrl;
@@ -229,6 +280,38 @@ const createScooterIcon = (angle, turnDiff) => {
   />
 }
 
+// ---------- HUD METRIC TILE ----------
+function HudMetric({ icon: Icon, label, unit, value, format }) {
+  const num = value !== null && value !== undefined && value !== "" ? Number(value) : NaN;
+  const valid = !isNaN(num);
+  let display;
+  if (format) {
+    const formatted = format(value);
+    display =
+      formatted === null || formatted === undefined || formatted === ""
+        ? "--"
+        : formatted;
+  } else {
+    display = valid ? value : "--";
+    if (valid && label === "Current") {
+      display = num.toFixed(2);
+    }
+  }
+
+  return (
+    <div className="live-hud__metric">
+      <div className="live-hud__label">
+        <Icon size={14} strokeWidth={2.4} />
+        <span>{label}</span>
+      </div>
+      <div className="live-hud__value">
+        {display}
+        {unit ? <span className="live-hud__unit">{unit}</span> : null}
+      </div>
+    </div>
+  );
+}
+
 // ---------- MAIN COMPONENT ----------
 export default function LiveTracker({ vin, liveData,selectedOptions }) {
   // console.log("Live websocket data:", liveData);
@@ -291,14 +374,14 @@ const parsePowerState = (str) => {
     "Inah (Ah)": liveData.inah,
     "Outah (Ah)": liveData.outah,
     "Remaining capacity (Ah)": liveData.remainingcapacity_ah,
-    "Current consumption (A)": liveData.currentconsumption,
+    "Current consumption (A)": liveData.currentconsumption != null && liveData.currentconsumption !== "" ? Number(liveData.currentconsumption).toFixed(2) : (liveData.currentconsumption ?? "-"),
     "Rider Status": liveData.currentrider,
     "Power State": power.state,
     "Current Gear": power.CurrentGear,
     "Range": extra.Range,
     "Reco Engine": extra.recoEngine,
     "Tire Pressure": liveData.tirepressure,
-    "Time": liveData.time,
+    "Time": formatIndianTime(liveData.time),
     "Lat-long": liveData.lat_long,
   };
 
@@ -308,7 +391,7 @@ const parsePowerState = (str) => {
       color: white;
       padding: 8px 12px;
       border-radius: 10px;
-      font-size: 12px;
+      font-size: 14px;
       max-width: 260px;
     ">
       ${selectedOptions
@@ -367,6 +450,97 @@ const parsePowerState = (str) => {
           .leaflet-marker-icon {
             z-index: 9999 !important;
           }
+          .leaflet-container {
+            position: relative;
+          }
+          .live-hud {
+            position: absolute;
+            top: 12px;
+            right: 12px;
+            z-index: 1000;
+            pointer-events: none;
+            display: flex;
+            flex-direction: row;
+            flex-wrap: nowrap;
+            align-items: stretch;
+            max-width: calc(100% - 24px);
+            background: rgba(15, 15, 15, 0.94);
+            border: 1px solid rgba(255, 153, 19, 0.55);
+            border-radius: 14px;
+            padding: 12px 16px;
+            box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45);
+          }
+          .live-hud__metric {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 3px;
+            min-width: 88px;
+            padding: 0 14px;
+          }
+          .live-hud__metric:first-child {
+            padding-left: 0;
+          }
+          .live-hud__metric + .live-hud__metric {
+            border-left: 1px solid rgba(255, 153, 19, 0.18);
+          }
+.live-hud__label {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            color: #B8B8B8;
+            font-size: 13px;
+            {/* font-weight: 600; */}
+            letter-spacing: 0.08em;
+            {/* text-transform: uppercase; */}
+            white-space: nowrap;
+          }
+          .live-hud__label svg {
+            color: #FF9913;
+            flex-shrink: 0;
+          }
+          .live-hud__value {
+            color: #FF9913;
+            font-size: 14px;
+            {/* font-weight: 700; */}
+            line-height: 1.1;
+            text-align: center;
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+          }
+          .live-hud__unit {
+            margin-left: 4px;
+            color: #B8B8B8;
+            font-size: 13px;
+            {/* font-weight: 600; */}
+          }
+          @media (max-width: 900px) {
+            .live-hud {
+              flex-wrap: wrap;
+              gap: 8px 10px;
+              padding: 10px 12px;
+              max-width: calc(100% - 16px);
+            }
+            .live-hud__metric {
+              min-width: 0;
+              flex: 1 1 40%;
+              padding: 0;
+            }
+            .live-hud__metric:first-child {
+              padding-left: 0;
+            }
+            .live-hud__metric + .live-hud__metric {
+              border-left: none;
+              padding-left: 0;
+            }
+            .live-hud__label,
+            .live-hud__value,
+            .live-hud__unit {
+              font-size: 14px;
+            }
+          }
         `}
       </style>
 
@@ -384,7 +558,6 @@ const parsePowerState = (str) => {
           attribution="© OpenStreetMap contributors"
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
-
         <AutoZoom targetZoom={18} />
         <AutoPanMap position={currentPos} />
 
@@ -418,6 +591,38 @@ onHover={(e) => {
   }}
 />
 )}
+        <div className="live-hud">
+          <HudMetric
+            icon={Gauge}
+            label="Speed"
+            unit="km/h"
+            value={liveData?.speed_kmph}
+          />
+          <HudMetric
+            icon={BatteryCharging}
+            label="SOC"
+            unit="%"
+            value={liveData?.soc}
+          />
+          <HudMetric
+            icon={Zap}
+            label="Battery voltage"
+            unit="V"
+            value={liveData?.batvoltage}
+          />
+          <HudMetric
+            icon={Activity}
+            label="Current"
+            unit="A"
+            value={liveData?.currentconsumption}
+          />
+          <HudMetric
+            icon={Clock}
+            label="Time"
+            value={liveData?.time}
+            format={formatHudTime}
+          />
+        </div>
       </MapContainer>
      <div
   ref={tooltipRef}

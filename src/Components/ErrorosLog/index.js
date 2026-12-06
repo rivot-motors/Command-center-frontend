@@ -1,8 +1,7 @@
-import { useEffect, useState } from "react";
+﻿import { Fragment, useEffect, useMemo, useState } from "react";
 import { CustomDateTimePicker } from "../RealTimeChart";
 import {
   BatteryCharging,
-  Binary,
   CalendarClock,
   ChevronLeft,
   ChevronRight,
@@ -220,7 +219,7 @@ const decodeControllerErrors = (controllerError) => {
       if (reversedBinary[bit] !== "1") continue;
 
       // Byte0 Bit7 has no name provided - use a safe generic label.
-      const name = byteMap[bit] || `Unknown Controller Error (Byte${byteIndex} Bit${bit})`;
+      const name = byteMap[bit] || `Unknown Controller error (Byte${byteIndex} Bit${bit})`;
 
       errors.push({
         byte: byteIndex,
@@ -321,7 +320,6 @@ const splitLogTimestamp = (value) => {
 };
 
 const CONTROLLER_ZERO_VALUE = "000000";
-const BMS_ZERO_VALUE = "0000000000000000";
 
 const isZeroErrorValue = (value, zeroValue) => {
   if (typeof value !== "string") return true;
@@ -332,7 +330,25 @@ const isZeroErrorValue = (value, zeroValue) => {
 const hasControllerErrorValue = (value) =>
   !isZeroErrorValue(value, CONTROLLER_ZERO_VALUE);
 
-const hasBmsErrorValue = (value) => !isZeroErrorValue(value, BMS_ZERO_VALUE);
+const isBmsWarningName = (name) => {
+  if (typeof name !== "string") return false;
+  const n = name.toLowerCase().trim();
+  if (!n.includes("level 1")) return false;
+  return true;
+};
+
+const classifyBmsError = (decodedError) => {
+  if (!decodedError || decodedError.bit === null) return null; // reserved or fault code -> ignore for classification
+  const name = decodedError.name;
+  if (!name) return null;
+  if (isBmsWarningName(name)) return { type: "warning", error: decodedError };
+  return { type: "error", error: decodedError };
+};
+
+const hasBmsErrorValue = (value) => {
+  const decoded = decodeBmsErrors(value);
+  return !decoded.invalid && decoded.errors.length > 0;
+};
 
 const PER_PAGE = 50;
 
@@ -378,7 +394,7 @@ const DateTimeField = ({ value, onOpen }) => {
       type="button"
       onClick={onOpen}
       title={text}
-      className="flex w-full cursor-pointer items-center gap-2 rounded-xl border border-[#FF9913]/30 bg-black px-3 py-2 text-left text-gray-300 transition hover:border-[#FF9913]/60 focus:outline-none focus:border-[#FF9913]/90"
+      className="flex w-full cursor-pointer items-center gap-2 rounded-xl border border-[#FF9913]/30 bg-black px-3 py-2 text-left text-white transition hover:border-[#FF9913]/60 focus:outline-none focus:border-[#FF9913]/90"
     >
       <svg
         xmlns="http://www.w3.org/2000/svg"
@@ -395,10 +411,31 @@ const DateTimeField = ({ value, onOpen }) => {
         <line x1="8" y1="2" x2="8" y2="6" />
         <line x1="3" y1="10" x2="21" y2="10" />
       </svg>
-      <span className="min-w-0 whitespace-nowrap text-sm font-medium">
+      <span className="min-w-0 whitespace-nowrap text-[16px] font-medium">
         {text}
       </span>
     </button>
+  );
+};
+
+const renderCompactErrorSummary = (errors) => {
+  const visibleErrors = errors.slice(0, 4);
+  const remainingErrors = errors.length - 4;
+
+  return (
+    <>
+      {visibleErrors.map((error, index) => (
+        <Fragment key={index}>
+          {index > 0 && ", "}
+          {error.name}
+        </Fragment>
+      ))}
+      {remainingErrors > 0 && (
+        <span className="text-gray-400">
+          {" "}• +{remainingErrors} more
+        </span>
+      )}
+    </>
   );
 };
 
@@ -474,6 +511,41 @@ export default function ErrorosLog({ vin }) {
     };
   }, [applied]);
 
+  const rowCategories = useMemo(() => {
+    return rows.map((row) => {
+      const rawControllerError = row.controller_errors;
+      const ctrlDecoded = decodeControllerErrors(rawControllerError);
+      const controllerErrors = ctrlDecoded.invalid ? [] : ctrlDecoded.errors;
+
+      const rawBmsError = row.bms_errors;
+      const bmsDecoded = decodeBmsErrors(rawBmsError);
+      const bmsErrors = [];
+      const bmsWarnings = [];
+
+      if (!bmsDecoded.invalid && bmsDecoded.errors.length > 0) {
+        bmsDecoded.errors.forEach((e) => {
+          const c = classifyBmsError(e);
+          if (c?.type === "warning") bmsWarnings.push(c.error);
+          else if (c?.type === "error") bmsErrors.push(c.error);
+        });
+      }
+
+      return {
+        row,
+        rawControllerError,
+        rawBmsError,
+        ctrlDecoded,
+        bmsDecoded,
+        controllerErrors,
+        bmsErrors,
+        bmsWarnings,
+        hasController: controllerErrors.length > 0,
+        hasBmsError: bmsErrors.length > 0,
+        hasBmsWarning: bmsWarnings.length > 0,
+      };
+    });
+  }, [rows]);
+
   const handleStartChange = (value) => {
     const newStart = new Date(value);
     if (isNaN(newStart)) return;
@@ -508,29 +580,27 @@ export default function ErrorosLog({ vin }) {
     setEndDateTime(formatDateTimeLocal(fixedEnd));
   };
 
-  const visibleRows = rows.filter(
-    (row) =>
-      hasControllerErrorValue(row.controller_errors) ||
-      hasBmsErrorValue(row.bms_errors)
-  );
-
-  const controllerRows = visibleRows.filter((row) =>
-    hasControllerErrorValue(row.controller_errors)
-  );
-  const bmsRows = visibleRows.filter((row) =>
-    hasBmsErrorValue(row.bms_errors)
-  );
-
-  const controllerCount = controllerRows.length;
-  const bmsCount = bmsRows.length;
-  const totalCount = controllerCount + bmsCount;
+  const visibleRows = rowCategories
+    .filter((c) => c.hasController || c.hasBmsError)
+    .map((c) => c.row);
+  const controllerRows = rowCategories
+    .filter((c) => c.hasController)
+    .map((c) => c.row);
+  const bmsRows = rowCategories.filter((c) => c.hasBmsError).map((c) => c.row);
+  const warningRows = rowCategories
+    .filter((c) => c.hasBmsWarning)
+    .map((c) => c.row);
 
   const filteredRows =
     activeCard === "controller"
       ? controllerRows
       : activeCard === "bms"
       ? bmsRows
-      : visibleRows;
+      : activeCard === "warnings"
+      ? warningRows
+      : rowCategories
+          .filter((c) => c.hasController || c.hasBmsError)
+          .map((c) => c.row);
 
   const pageCount = Math.max(1, Math.ceil(filteredRows.length / PER_PAGE));
   const safePage = Math.min(page, pageCount);
@@ -539,7 +609,7 @@ export default function ErrorosLog({ vin }) {
   const rangeStart = filteredRows.length === 0 ? 0 : startIndex + 1;
   const rangeEnd = Math.min(startIndex + PER_PAGE, filteredRows.length);
 
-  const showControllerCol = activeCard !== "bms";
+  const showControllerCol = activeCard !== "bms" && activeCard !== "warnings";
   const showBmsCol = activeCard !== "controller";
 
   const handleRetry = () => {
@@ -563,9 +633,28 @@ export default function ErrorosLog({ vin }) {
   }, [selectedRow]);
 
   const summaryCards = [
-    { key: "total", label: "Total Errors", count: totalCount },
-    { key: "controller", label: "Controller Errors", count: controllerCount },
-    { key: "bms", label: "BMS Errors", count: bmsCount },
+    {
+      key: "total",
+      label: "Total errors",
+      count: hasFetched
+        ? rowCategories.filter((c) => c.hasController || c.hasBmsError).length
+        : 0,
+    },
+    {
+      key: "controller",
+      label: "Controller errors",
+      count: hasFetched ? rowCategories.filter((c) => c.hasController).length : 0,
+    },
+    {
+      key: "bms",
+      label: "BMS errors",
+      count: hasFetched ? rowCategories.filter((c) => c.hasBmsError).length : 0,
+    },
+    {
+      key: "warnings",
+      label: "Warnings",
+      count: hasFetched ? rowCategories.filter((c) => c.hasBmsWarning).length : 0,
+    },
   ];
 
   return (
@@ -579,17 +668,17 @@ export default function ErrorosLog({ vin }) {
               className="h-6 w-6 shrink-0 text-[#FF9913] drop-shadow-[0_0_8px_rgba(255,153,19,0.55)]"
               strokeWidth={2}
             />
-            Error Logs
+            Error logs
           </h1>
-          <p className="mt-0.5 text-sm text-gray-400">
+          {/* <p className="mt-0.5 text-[16px] text-gray-400">
             Controller and BMS diagnostic history
-          </p>
+          </p> */}
         </div>
 
         {/* Compact Date & Time filter */}
         <div className="rounded-xl border border-[#FF9913]/[0.2] bg-[#0E0E0E] px-3 py-2">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="flex shrink-0 items-center gap-1.5 text-[13px] font-medium text-gray-300">
+            <span className="flex shrink-0 items-center gap-1.5 text-[16px] font-medium text-gray-300">
               <CalendarClock className="h-4 w-4 text-[#FF9913]" />
               Date &amp; Time
             </span>
@@ -645,7 +734,7 @@ export default function ErrorosLog({ vin }) {
 
         {/* Summary cards — only shown after the first successful Load */}
         {hasFetched && (
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div className="grid grid-cols-4 gap-2">
             {summaryCards.map((card) => {
               const isActive = activeCard === card.key;
               const isBms = card.key === "bms";
@@ -687,10 +776,10 @@ export default function ErrorosLog({ vin }) {
                     <span
                       className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${chipStyle} transition-transform duration-150 group-hover:scale-105`}
                     >
-                      <CardIcon className="h-4 w-4" strokeWidth={2} />
+                      <CardIcon className="h-5 w-5" strokeWidth={2} />
                     </span>
                     <span
-                      className={`truncate text-[11px] font-medium uppercase tracking-wide ${labelStyle}`}
+                      className={`truncate text-[16px]  tracking-wide ${labelStyle}`}
                     >
                       {card.label}
                     </span>
@@ -703,9 +792,9 @@ export default function ErrorosLog({ vin }) {
                     </span>
                     {isActive && (
                       <span
-                        className={`text-[9px] font-semibold uppercase tracking-wider ${labelStyle}`}
+                        className={`text-[9px] font-semibold  tracking-wider ${labelStyle}`}
                       >
-                        Viewing
+                        
                       </span>
                     )}
                   </div>
@@ -719,20 +808,15 @@ export default function ErrorosLog({ vin }) {
       {/* Error records — independently scrollable, shown after Load */}
       {applied && (
         <div className="mt-3 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-[#FF9913]/[0.2] bg-[#0E0E0E]">
-          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#FF9913]/[0.15] px-3 py-2">
-            <span className="flex items-center gap-1.5 text-sm font-semibold text-gray-200">
+          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#FF9913]/[0.15] px-3 py-3">
+            <span className="flex items-center gap-1.5 text-[16px] font-semibold text-gray-200">
               <Sheet className="h-4 w-4 text-[#FF9913]" />
-              Error Records
+              Error records
             </span>
-            {hasFetched && !loading && !error && filteredRows.length > 0 && (
-              <span className="rounded-full border border-[#FF9913]/20 bg-[#FF9913]/10 px-2 py-0.5 text-[11px] font-medium text-[#FF9913]">
-                {filteredRows.length} record
-                {filteredRows.length === 1 ? "" : "s"}
-              </span>
-          )}
+           
         </div>
 
-        <div className="min-h-0 flex-1 overflow-auto">
+        <div className="min-h-0 flex-1 overflow-auto px-3">
           {loading ? (
             <div className="flex h-full flex-col items-center justify-center gap-3">
               <div className="h-8 w-8 border-4 border-[#FF9913]/30 border-t-[#FF9913] rounded-full animate-spin"></div>
@@ -774,31 +858,31 @@ export default function ErrorosLog({ vin }) {
             <table className="min-w-full border-collapse">
               <thead className="sticky top-0 z-10 bg-[#141414]">
                 <tr>
-                  <th className="px-3 py-2.5 text-left text-[13px] font-semibold tracking-normal text-gray-200 border-b border-white/10">
+                  <th className="px-3 py-2.5 text-left text-[14px] tracking-normal text-gray-200 border-b border-white/10">
                     <span className="flex items-center gap-1.5">
-                      <Clock className="h-3.5 w-3.5 text-gray-500" />
+                      <Clock className="h-4.5 w-4.5 text-gray-500" />
                       Time
                     </span>
                   </th>
-                  <th className="px-3 py-2.5 text-left text-[13px] font-semibold tracking-normal text-gray-200 border-b border-white/10">
+                  {/* <th className="px-3 py-2.5 text-left text-[16px] font-semibold tracking-normal text-gray-200 border-b border-white/10">
                     <span className="flex items-center gap-1.5">
-                      <Binary className="h-3.5 w-3.5 text-gray-500" />
+                      <Binary className="h-4.5 w-4.5 text-gray-500" />
                       Error Frame
                     </span>
-                  </th>
+                  </th> */}
                   {showControllerCol && (
-                    <th className="px-3 py-2.5 text-left text-[13px] font-semibold tracking-normal text-gray-200 border-b border-white/10">
+                    <th className="px-3 py-2.5 text-left text-[14px] tracking-normal text-gray-200 border-b border-white/10">
                       <span className="flex items-center gap-1.5">
-                        <Cpu className="h-3.5 w-3.5 text-[#FF9913]" />
-                        Controller
+                        <Cpu className="h-4.5 w-4.5 text-[#FF9913]" />
+                        Controller errors
                       </span>
                     </th>
                   )}
                   {showBmsCol && (
-                    <th className="px-3 py-2.5 text-left text-[13px] font-semibold tracking-normal text-gray-200 border-b border-white/10">
+                    <th className="px-3 py-2.5 text-left text-[14px] tracking-normal text-gray-200 border-b border-white/10">
                       <span className="flex items-center gap-1.5">
-                        <BatteryCharging className="h-3.5 w-3.5 text-cyan-400" />
-                        BMS
+                        <BatteryCharging className="h-4.5 w-4.5 text-cyan-400" />
+                        {activeCard === "warnings" ? "Warnings" : "BMS errors"}
                       </span>
                     </th>
                   )}
@@ -806,13 +890,13 @@ export default function ErrorosLog({ vin }) {
               </thead>
               <tbody>
                 {pageRows.map((row, index) => {
-                  const rawControllerError = row.controller_errors;
-                  const ctrlDecoded = decodeControllerErrors(rawControllerError);
-                  const showController =
-                    hasControllerErrorValue(rawControllerError);
-                  const rawBmsError = row.bms_errors;
-                  const bmsDecoded = decodeBmsErrors(rawBmsError);
-                  const showBms = hasBmsErrorValue(rawBmsError);
+                  const cat = rowCategories.find((c) => c.row === row);
+                  const rawControllerError = cat ? cat.rawControllerError : row.controller_errors;
+                  const ctrlDecoded = cat ? cat.ctrlDecoded : decodeControllerErrors(rawControllerError);
+                  const showController = cat ? cat.hasController : hasControllerErrorValue(rawControllerError);
+                  const rawBmsError = cat ? cat.rawBmsError : row.bms_errors;
+                  const bmsDecoded = cat ? cat.bmsDecoded : decodeBmsErrors(rawBmsError);
+                  const showBmsInBmsCol = activeCard === "warnings" ? (cat ? cat.hasBmsWarning : false) : (cat ? cat.hasBmsError : hasBmsErrorValue(rawBmsError));
                   const { date: logDate, time: logTime } = splitLogTimestamp(
                     row.timestamp
                   );
@@ -829,17 +913,17 @@ export default function ErrorosLog({ vin }) {
                       }`}
                     >
                       <td className="px-3 py-2 whitespace-nowrap align-top">
-                        <div className="text-[13px] font-medium text-gray-100">
-                          {logTime || "N/A"}
+                        <div className="text-[16px] font-medium text-gray-100">
+                          {logDate}  {logTime || "N/A"} 
                         </div>
-                        <div className="text-[12px] text-gray-300">
+                        {/* <div className="text-[12px] text-gray-300">
                           {logDate}
-                        </div>
+                        </div> */}
                       </td>
-                      <td className="px-3 py-2 align-top">
+                      {/* <td className="px-3 py-2 align-top">
                         {activeCard === "controller" ? (
                           showController ? (
-                            <span className="font-mono text-xs text-[#FF9913]/90">
+                            <span className="font-mono text-[16px] text-[#FF9913]/90">
                               {rawControllerError}
                             </span>
                           ) : (
@@ -847,7 +931,7 @@ export default function ErrorosLog({ vin }) {
                           )
                         ) : activeCard === "bms" ? (
                           showBms ? (
-                            <span className="font-mono text-xs text-cyan-300/90">
+                            <span className="font-mono text-[16px] text-cyan-300/90">
                               {rawBmsError}
                             </span>
                           ) : (
@@ -858,7 +942,7 @@ export default function ErrorosLog({ vin }) {
                             {showController && (
                               <div className="flex items-center gap-1.5">
                                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#FF9913]" />
-                                <span className="font-mono text-xs text-[#FF9913]/80">
+                                <span className="font-mono text-[16px] text-[#FF9913]/80">
                                   {rawControllerError}
                                 </span>
                               </div>
@@ -866,7 +950,7 @@ export default function ErrorosLog({ vin }) {
                             {showBms && (
                               <div className="flex items-center gap-1.5">
                                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-cyan-400" />
-                                <span className="font-mono text-xs text-cyan-300/80">
+                                <span className="font-mono text-[16px] text-cyan-300/80">
                                   {rawBmsError}
                                 </span>
                               </div>
@@ -875,26 +959,22 @@ export default function ErrorosLog({ vin }) {
                         ) : (
                           <span className="text-gray-500">—</span>
                         )}
-                      </td>
+                      </td> */}
                       {showControllerCol && (
                         <td className="px-3 py-2 align-top">
                           {showController ? (
                             ctrlDecoded.errors.length > 0 ? (
                               <span className="flex items-start gap-1.5">
                                 <span className="mt-[5px] h-1 w-1 shrink-0 rounded-full bg-[#FF9913]" />
-                                <span className="text-[13px] leading-snug text-gray-100 break-words">
-                                  {ctrlDecoded.errors[0].name}
-                                  {ctrlDecoded.errors.length > 1 && (
-                                    <span className="text-gray-400">
-                                      {" "}
-                                      +{ctrlDecoded.errors.length - 1} more
-                                    </span>
+                                <span className="text-[16px] leading-snug text-gray-100 break-words">
+                                  {renderCompactErrorSummary(
+                                    ctrlDecoded.errors
                                   )}
                                 </span>
                               </span>
                             ) : (
                               <span className="text-xs text-gray-400">
-                                No Controller Error Data
+                                No Controller error data
                               </span>
                             )
                           ) : (
@@ -904,23 +984,31 @@ export default function ErrorosLog({ vin }) {
                       )}
                       {showBmsCol && (
                         <td className="px-3 py-2 align-top">
-                          {showBms ? (
-                            bmsDecoded.errors.length > 0 ? (
+                          {showBmsInBmsCol ? (
+                            (activeCard === "warnings" && cat && cat.bmsWarnings.length > 0) ? (
                               <span className="flex items-start gap-1.5">
                                 <span className="mt-[5px] h-1 w-1 shrink-0 rounded-full bg-cyan-400" />
-                                <span className="text-[13px] leading-snug text-gray-100 break-words">
-                                  {bmsDecoded.errors[0].name}
-                                  {bmsDecoded.errors.length > 1 && (
-                                    <span className="text-gray-400">
-                                      {" "}
-                                      +{bmsDecoded.errors.length - 1} more
-                                    </span>
-                                  )}
+                                <span className="text-[16px] leading-snug text-gray-100 break-words">
+                                  {renderCompactErrorSummary(cat.bmsWarnings)}
+                                </span>
+                              </span>
+                            ) : (activeCard !== "warnings" && cat && cat.bmsErrors.length > 0) ? (
+                              <span className="flex items-start gap-1.5">
+                                <span className="mt-[5px] h-1 w-1 shrink-0 rounded-full bg-cyan-400" />
+                                <span className="text-[16px] leading-snug text-gray-100 break-words">
+                                  {renderCompactErrorSummary(cat.bmsErrors)}
+                                </span>
+                              </span>
+                            ) : bmsDecoded.errors.length > 0 ? (
+                              <span className="flex items-start gap-1.5">
+                                <span className="mt-[5px] h-1 w-1 shrink-0 rounded-full bg-cyan-400" />
+                                <span className="text-[16px] leading-snug text-gray-100 break-words">
+                                  {renderCompactErrorSummary(bmsDecoded.errors)}
                                 </span>
                               </span>
                             ) : (
                               <span className="text-xs text-gray-400">
-                                No BMS Error Data
+                                No BMS error data
                               </span>
                             )
                           ) : (
@@ -1003,9 +1091,9 @@ export default function ErrorosLog({ vin }) {
             aria-label="Error details"
           >
             <div className="flex items-center justify-between border-b border-[#FF9913]/[0.15] bg-[#141414] px-4 py-3">
-              <span className="flex items-center gap-2 text-sm font-semibold text-white">
+              <span className="flex items-center gap-2 text-[16px]  text-white">
                 <FileWarning className="h-4 w-4 text-[#FF9913]" />
-                Error Details
+                Error details
               </span>
               <button
                 type="button"
@@ -1018,17 +1106,25 @@ export default function ErrorosLog({ vin }) {
             </div>
             <div className="flex-1 overflow-y-auto p-4">
               {(() => {
-                const rawControllerError = selectedRow.controller_errors;
-                const ctrlDecoded =
-                  decodeControllerErrors(rawControllerError);
+                const cat = rowCategories.find((c) => c.row === selectedRow);
+                const rawControllerError = cat ? cat.rawControllerError : selectedRow.controller_errors;
+                const ctrlDecoded = cat ? cat.ctrlDecoded : decodeControllerErrors(rawControllerError);
                 const showController =
                   activeCard !== "bms" &&
-                  hasControllerErrorValue(rawControllerError);
-                const rawBmsError = selectedRow.bms_errors;
-                const bmsDecoded = decodeBmsErrors(rawBmsError);
+                  activeCard !== "warnings" &&
+                  (cat ? cat.hasController : hasControllerErrorValue(rawControllerError));
+                const rawBmsError = cat ? cat.rawBmsError : selectedRow.bms_errors;
+                const bmsDecoded = cat ? cat.bmsDecoded : decodeBmsErrors(rawBmsError);
+                const bmsDisplayList =
+                  activeCard === "warnings"
+                    ? cat
+                      ? cat.bmsWarnings
+                      : []
+                    : cat
+                    ? cat.bmsErrors
+                    : bmsDecoded.errors;
                 const showBms =
-                  activeCard !== "controller" &&
-                  hasBmsErrorValue(rawBmsError);
+                  activeCard !== "controller" && bmsDisplayList.length > 0;
                 const { date: logDate, time: logTime } = splitLogTimestamp(
                   selectedRow.timestamp
                 );
@@ -1037,11 +1133,11 @@ export default function ErrorosLog({ vin }) {
                   <div className="space-y-4">
                     {/* Timestamp */}
                     <div>
-                      <div className="flex items-center gap-1.5 text-xs font-medium text-gray-400">
+                      <div className="flex items-center gap-1.5 text-[16px] text-white">
                         <Clock className="h-3.5 w-3.5 text-gray-500" />
-                        Timestamp
+                        Time
                       </div>
-                      <div className="mt-0.5 font-mono text-sm text-white">
+                      <div className="mt-0.5 font-mono text-[16px] text-white">
                         {logDate} {logTime}
                       </div>
                     </div>
@@ -1049,16 +1145,16 @@ export default function ErrorosLog({ vin }) {
                     {/* Controller */}
                     {showController && (
                       <div className="rounded-lg border border-[#FF9913]/[0.25] bg-[#FF9913]/[0.04] p-3">
-                        <div className="flex items-center gap-1.5 text-sm font-medium text-[#FF9913]">
+                        <div className="flex items-center gap-1.5 text-[16px] font-medium text-[#FF9913]">
                           <Cpu className="h-4 w-4" />
-                          Controller Error
+                          Controller error
                         </div>
-                        <div className="mt-1.5 font-mono text-xs text-gray-400">
+                        <div className="mt-1.5 font-mono text-[12px] text-gray-400">
                           Frame: {rawControllerError}
                         </div>
                         {ctrlDecoded.invalid ? (
                           <div className="mt-2 text-xs text-gray-400">
-                            No Controller Error Data
+                            No Controller error data
                           </div>
                         ) : ctrlDecoded.errors.length > 0 ? (
                           <ul className="mt-2 space-y-2">
@@ -1067,10 +1163,10 @@ export default function ErrorosLog({ vin }) {
                                 key={`${error.byte}-${error.bit}-${i}`}
                                 className="border-t border-[#FF9913]/[0.12] pt-2"
                               >
-                                <div className="text-[13px] leading-snug text-white break-words">
+                                <div className="text-[14px] leading-snug text-white break-words">
                                   {error.name}
                                 </div>
-                                <div className="mt-0.5 grid grid-cols-2 gap-1 font-mono text-[11px] text-gray-400">
+                                <div className="mt-0.5 grid grid-cols-2 gap-1 font-mono text-[12px] text-gray-400">
                                   <span>Byte {error.byte}</span>
                                   <span>
                                     {error.bit === null
@@ -1083,7 +1179,7 @@ export default function ErrorosLog({ vin }) {
                           </ul>
                         ) : (
                           <div className="mt-2 text-xs text-gray-400">
-                            No Controller Error Data
+                            No Controller error data
                           </div>
                         )}
                       </div>
@@ -1092,28 +1188,28 @@ export default function ErrorosLog({ vin }) {
                     {/* BMS */}
                     {showBms && (
                       <div className="rounded-lg border border-cyan-400/25 bg-cyan-400/[0.04] p-3">
-                        <div className="flex items-center gap-1.5 text-sm font-medium text-cyan-300">
+                        <div className="flex items-center gap-1.5 text-[16px] font-medium text-cyan-300">
                           <BatteryCharging className="h-4 w-4" />
                           BMS Error
                         </div>
-                        <div className="mt-1.5 font-mono text-xs text-gray-400">
+                        <div className="mt-1.5 font-mono text-[12px] text-gray-400">
                           Frame: {rawBmsError}
                         </div>
                         {bmsDecoded.invalid ? (
-                          <div className="mt-2 text-xs text-gray-400">
-                            No BMS Error Data
+                          <div className="mt-2 text-[16px] text-gray-400">
+                            No BMS error data
                           </div>
-                        ) : bmsDecoded.errors.length > 0 ? (
+                        ) : bmsDisplayList.length > 0 ? (
                           <ul className="mt-2 space-y-2">
-                            {bmsDecoded.errors.map((error, i) => (
+                            {bmsDisplayList.map((error, i) => (
                               <li
                                 key={`${error.byte}-${error.bit}-${i}`}
                                 className="border-t border-cyan-400/[0.12] pt-2"
                               >
-                                <div className="text-[13px] leading-snug text-white break-words">
+                                <div className="text-[14px] leading-snug text-white break-words">
                                   {error.name}
                                 </div>
-                                <div className="mt-0.5 grid grid-cols-2 gap-1 font-mono text-[11px] text-gray-400">
+                                <div className="mt-0.5 grid grid-cols-2 gap-1 font-mono text-[12px] text-gray-400">
                                   <span>Byte {error.byte}</span>
                                   <span>
                                     {error.bit === null
@@ -1126,7 +1222,7 @@ export default function ErrorosLog({ vin }) {
                           </ul>
                         ) : (
                           <div className="mt-2 text-xs text-gray-400">
-                            No BMS Error Data
+                            No BMS error data
                           </div>
                         )}
                       </div>

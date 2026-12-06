@@ -393,17 +393,26 @@ export default function Worlelc({ vin, liveData }) {
   const [errorMsg, setErrorMsg] = useState("");
   const [showDropdown, setShowDropdown] = useState(false);
   const [pickerTarget, setPickerTarget] = useState(null); // null | 'start' | 'end'
-  const [selectedOptions, setSelectedOptions] = useState([ "speed_kmph",
-  "currentconsumption",
-  "batvoltage",]);
+  const [selectedOptions, setSelectedOptions] = useState(() => {
+    try {
+      const saved = sessionStorage.getItem("rv_map_history_options");
+      return saved ? JSON.parse(saved) : ["speed_kmph", "currentconsumption", "batvoltage"];
+    } catch {
+      return ["speed_kmph", "currentconsumption", "batvoltage"];
+    }
+  });
   
   const FOUR_HOURS = 4 * 60 * 60 * 1000;
   const ONE_MINUTE = 60 * 1000;
   const dropdownRef = useRef(null);
-  const [liveSelectedOptions, setLiveSelectedOptions] = useState([
-  "Speed (km/h)",
-  "Battery voltage (V)"
-]);
+  const [liveSelectedOptions, setLiveSelectedOptions] = useState(() => {
+    try {
+      const saved = sessionStorage.getItem("rv_map_live_options");
+      return saved ? JSON.parse(saved) : ["Speed (km/h)", "Battery voltage (V)"];
+    } catch {
+      return ["Speed (km/h)", "Battery voltage (V)"];
+    }
+  });
 
 
 // ---------------------------------------------------------------------
@@ -496,11 +505,13 @@ function enforceFourHourWindow(start, end, editedSide) {
   }, []);
 
   const handleCheckboxChange = (option) => {
-    setSelectedOptions((prev) =>
-      prev.includes(option)
+    setSelectedOptions((prev) => {
+      const next = prev.includes(option)
         ? prev.filter((item) => item !== option)
-        : [...prev, option]
-    );
+        : [...prev, option];
+      sessionStorage.setItem("rv_map_history_options", JSON.stringify(next));
+      return next;
+    });
   };
 
   const formatDateTimeLocal = (date) => {
@@ -725,11 +736,13 @@ const clampToFourHours = (start, end, type) => {
                         checked={selected.includes(item)}
                         onChange={() => {
                           if (isLive) {
-                            setLiveSelectedOptions((prev) =>
-                              prev.includes(item)
+                            setLiveSelectedOptions((prev) => {
+                              const next = prev.includes(item)
                                 ? prev.filter((i) => i !== item)
-                                : [...prev, item]
-                            );
+                                : [...prev, item];
+                              sessionStorage.setItem("rv_map_live_options", JSON.stringify(next));
+                              return next;
+                            });
                           } else {
                             handleCheckboxChange(item);
                           }

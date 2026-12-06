@@ -4,11 +4,52 @@ import {
   TileLayer,
   Marker,
   Polyline,
+  Popup,
   useMap,
 } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import "leaflet-polylinedecorator";
+
+// Convert a UTC time value into the Indian 12-hour IST format
+// "DD-MM-YYYY hh:mm:ss AM/PM" (e.g. 22-10-2026 09:35:34 AM).
+const formatIndianTime = (value) => {
+  if (value === null || value === undefined || value === "") return "-";
+  const str = String(value).trim();
+  const hasTz = /(Z|[+-]\d{2}:\d{2})$/.test(str);
+  const hasT = str.includes("T");
+  const iso = hasT ? str : str.replace(" ", "T") + (hasTz ? "" : "Z");
+  const date = new Date(iso);
+  if (isNaN(date.getTime())) return str;
+  const dateParts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-IN", {
+      timeZone: "Asia/Kolkata",
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+    })
+      .formatToParts(date)
+      .filter((p) => p.type !== "literal")
+      .map((p) => [p.type, p.value])
+  );
+  const timeParts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-IN", {
+      timeZone: "Asia/Kolkata",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: true,
+    })
+      .formatToParts(date)
+      .filter((p) => p.type !== "literal")
+      .map((p) => [p.type, p.value])
+  );
+  return (
+    `${dateParts.day}-${dateParts.month}-${dateParts.year} ` +
+    `${timeParts.hour}:${timeParts.minute}:${timeParts.second} ` +
+    `${(timeParts.dayPeriod || "").toUpperCase()}`
+  );
+};
 
 delete L.Icon.Default.prototype._getIconUrl;
 L.Icon.Default.mergeOptions({
@@ -20,17 +61,52 @@ L.Icon.Default.mergeOptions({
     "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-shadow.png",
 });
 
-const startIcon = L.icon({
-  iconUrl: "https://cdn-icons-png.flaticon.com/512/684/684908.png",
-  iconSize: [32, 32],
-  iconAnchor: [16, 32],
-});
-const endIcon = L.icon({
-  iconUrl: "https://cdn-icons-png.flaticon.com/512/149/149060.png",
-  iconSize: [32, 32],
-  iconAnchor: [16, 32],
+// Start/end pins keep the original remote PNG artwork, with a
+// clear START / END label above each one so they are not confused.
+const createRoutePin = (label, color, iconUrl) => {
+  const html = `
+    <div style="display:flex;flex-direction:column;align-items:center;">
+      <span style="
+        margin-bottom:2px;
+        padding:2px 7px;
+        border-radius:999px;
+        background:rgba(10,10,10,0.90);
+        color:#FFFFFF;
+        border:1px solid ${color};
+        font-family:system-ui,'Segoe UI',Arial,sans-serif;
+        font-size:10px;
+        font-weight:700;
+        letter-spacing:0.10em;
+        line-height:1.4;
+        white-space:nowrap;
+      ">${label}</span>
+      <img
+        src="${iconUrl}"
+        width="28"
+        height="28"
+        alt="${label}"
+        style="display:block;width:28px;height:28px;max-width:none;"
+      />
+    </div>`;
 
-});
+  return L.divIcon({
+    html,
+    className: "route-endpoint-icon",
+    iconSize: [80, 50],
+    iconAnchor: [40, 50],
+  });
+};
+
+const startIcon = createRoutePin(
+  "START",
+  "#2563EB",
+  "https://cdn-icons-png.flaticon.com/512/149/149060.png"
+);
+const endIcon = createRoutePin(
+  "END",
+  "#EF4444",
+  "https://cdn-icons-png.flaticon.com/512/684/684908.png"
+);
 
 function AutoFitMap({ points }) {
   const map = useMap();
@@ -121,7 +197,7 @@ function TooltipHandler({ points, rawData, tooltipRef, selectedOptions }) {
     currentrider: `<b>Rider Status:</b> ${nearest.currentrider ?? "-"}`,
     ev_power_state: `<b>Power State:</b> ${nearest.ev_power_state ?? "-"}`,
     tirepressure : `<b>Tire Pressure:</b> ${nearest.tirepressure ?? "-"}`,
-    time: `<b>Time:</b> ${nearest.time ?? "-"}`
+    time: `<b>Time:</b> ${formatIndianTime(nearest.time)}`
 };
 
    const toDisplay = selectedOptions && selectedOptions.length > 0 ? [...selectedOptions, "time", "lat_long"] : [];
@@ -400,8 +476,40 @@ const handleCheckboxChange = (item) => {
           <>
             <Polyline positions={points} pathOptions={{ color: "blue", weight: 5, opacity: 0.9 }} />
             <DirectionArrows positions={points} />
-            <Marker position={points[0]} icon={startIcon} />
-            <Marker position={points[points.length - 1]} icon={endIcon} />
+            <Marker position={points[0]} icon={startIcon} zIndexOffset={1000}>
+              <Popup>
+                <div
+                  style={{
+                    fontFamily: "system-ui, Segoe UI, Arial, sans-serif",
+                    fontSize: 12,
+                    lineHeight: 1.5,
+                  }}
+                >
+                  <strong style={{ color: "#16A34A" }}>Start</strong>
+                  <div>{formatIndianTime(rawData[0]?.time)}</div>
+                </div>
+              </Popup>
+            </Marker>
+            <Marker
+              position={points[points.length - 1]}
+              icon={endIcon}
+              zIndexOffset={1000}
+            >
+              <Popup>
+                <div
+                  style={{
+                    fontFamily: "system-ui, Segoe UI, Arial, sans-serif",
+                    fontSize: 12,
+                    lineHeight: 1.5,
+                  }}
+                >
+                  <strong style={{ color: "#DC2626" }}>End</strong>
+                  <div>
+                    {formatIndianTime(rawData[rawData.length - 1]?.time)}
+                  </div>
+                </div>
+              </Popup>
+            </Marker>
           </>
         )}
         <TooltipHandler

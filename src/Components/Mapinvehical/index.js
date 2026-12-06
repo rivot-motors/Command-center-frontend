@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   MapContainer,
   TileLayer,
@@ -25,6 +25,45 @@ const INDIA_BOUNDS = [
   [6.4627, 68.1097],   // Southwest corner
   [35.5133, 97.3954]   // Northeast corner
 ];
+
+/* Parse "lat,lng" (string) or [lat, lng] (array) into numbers. */
+const parseLatLong = (value) => {
+  if (Array.isArray(value) && value.length === 2) {
+    const lat = Number(value[0]);
+    const lng = Number(value[1]);
+    return Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
+  }
+  if (typeof value === "string") {
+    const [a, b] = value.split(",").map((n) => parseFloat(n.trim()));
+    return Number.isFinite(a) && Number.isFinite(b) ? { lat: a, lng: b } : null;
+  }
+  return null;
+};
+
+/* `owner` may arrive as a JSON string, e.g. {"owner":",Anand Reddy"}. */
+const extractOwnerName = (raw) => {
+  if (raw === null || raw === undefined) return null;
+  const str = String(raw).trim();
+  if (!str) return null;
+  if (str.startsWith("{")) {
+    try {
+      const obj = JSON.parse(str);
+      return String(obj.owner || "").replace(/^,/, "").trim() || null;
+    } catch {
+      /* not JSON – fall through */
+    }
+  }
+  return str.replace(/^,/, "").trim() || null;
+};
+
+/* Phone is not provided by /live/all yet. Read every likely key so the value
+   appears automatically once the backend starts sending it. */
+const pickPhone = (item, existing) =>
+  item?.phone ??
+  item?.phonenumber ??
+  item?.phone_number ??
+  existing?.phonenumber ??
+  null;
 
 
 /* ================= MAP SEARCH CONTROLLER ================= */
@@ -86,10 +125,23 @@ function SearchController({ place, setBoundary, setFallbackCircle }) {
   return null;
 }
 
+/* Keep Leaflet in sync when the map container height changes. */
+function MapResize({ containerHeight }) {
+  const map = useMap();
+
+  useEffect(() => {
+    const id = requestAnimationFrame(() => map.invalidateSize());
+    return () => cancelAnimationFrame(id);
+  }, [containerHeight, map]);
+
+  return null;
+}
+
 /* ================= MAIN ================= */
 export default function Mapinvehical({ onVehicleSelect }) {
   const navigate = useNavigate();
   const wsRef = useRef(null);
+  const containerRef = useRef(null);
 
   const [vehicles, setVehicles] = useState({});
   const [query, setQuery] = useState("");
@@ -98,6 +150,7 @@ export default function Mapinvehical({ onVehicleSelect }) {
   const [selectedPlace, setSelectedPlace] = useState(null);
   const [boundary, setBoundary] = useState(null);
   const [fallbackCircle, setFallbackCircle] = useState(null);
+  const [containerHeight, setContainerHeight] = useState(null);
   const searchTimeout = useRef(null);
   /* -------- SEARCH -------- */
 const fetchPlaces = async (text) => {
@@ -172,26 +225,107 @@ const selectPlace = async (place) => {
   
 
   useEffect(() => {
-  fetch("https://commandcenter.rivotmotors.com/api/vehicles")
-    .then(res => res.json())
-    .then(data => {
-      const obj = {};
-      data.forEach(v => {
-        const lat = Number(v.latitude ?? v.lat);
-        const lng = Number(v.longitude ?? v.lng);
-        if (!lat || !lng) return;
+    let ws;
+    let timer;
+    let disposed = false;
 
-        obj[v.vin || v.vinnumber] = {
-          vinnumber: v.vin || v.vinnumber,
-          ownername: v.owner || v.ownername || "Unknown",
-          phonenumber: v.phonenumber || "Not Available",  // 🔥 ADD THIS
-          lat,
-          lng
-        };
-      });
-      setVehicles(obj);
-    });
-}, []);
+    const connect = () => {
+      if (
+        ws &&
+        (ws.readyState === WebSocket.OPEN ||
+          ws.readyState === WebSocket.CONNECTING)
+      ) {
+        return;
+      }
+
+      ws = new WebSocket("wss://cc.rivotmotors.com/live/all");
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (disposed) ws.close();
+      };
+
+      ws.onmessage = (e) => {
+        if (disposed) return;
+
+        let msg;
+        try {
+          msg = JSON.parse(e.data);
+        } catch {
+          return;
+        }
+        if (!msg) return;
+
+        /* Full snapshot of every known vehicle. */
+        if (msg.type === "vehicles_state" && Array.isArray(msg.data)) {
+          setVehicles((prev) => {
+            const next = { ...prev };
+            msg.data.forEach((item) => {
+              const vin = String(item.vin || "").trim();
+              if (!vin) return;
+              const pos = parseLatLong(item.lat_long);
+              if (!pos) return;
+              const existing = next[vin];
+              next[vin] = {
+                ...(existing || {}),
+                vinnumber: vin,
+                ownername:
+                  extractOwnerName(item.owner_name) ||
+                  extractOwnerName(item.owner) ||
+                  existing?.ownername ||
+                  "Unknown",
+                phonenumber: pickPhone(item, existing),
+                lat: pos.lat,
+                lng: pos.lng,
+              };
+            });
+            return next;
+          });
+          return;
+        }
+
+        /* Incremental update for a single vehicle. */
+        if (msg.type === "vehicle_state") {
+          const vin = String(msg.vin || "").trim();
+          if (!vin) return;
+          const d = msg.data || {};
+          const pos = parseLatLong(d.lat_long ?? msg.lat_long);
+
+          setVehicles((prev) => {
+            const existing = prev[vin];
+            if (!existing && !pos) return prev;
+            return {
+              ...prev,
+              [vin]: {
+                ...(existing || { vinnumber: vin, ownername: "Unknown" }),
+                ...(pos ? { lat: pos.lat, lng: pos.lng } : {}),
+                ownername:
+                  extractOwnerName(d.owner_name) ||
+                  extractOwnerName(msg.owner_name) ||
+                  existing?.ownername ||
+                  "Unknown",
+                phonenumber: pickPhone({ ...msg, ...d }, existing),
+              },
+            };
+          });
+        }
+      };
+
+      ws.onerror = () => ws.close();
+
+      ws.onclose = () => {
+        if (!disposed) timer = setTimeout(connect, 3000);
+      };
+    };
+
+    connect();
+
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      ws?.close();
+    };
+  }, []);
 
 
   const clearSearch = () => {
@@ -203,26 +337,66 @@ const selectPlace = async (place) => {
   setFallbackCircle(null);
 };
 
-  useEffect(() => {
-    wsRef.current = new WebSocket("wss://commandcenter.rivotmotors.com/live");
-    wsRef.current.onmessage = e => {
-      const msg = JSON.parse(e.data);
-      if (msg.type === "vehicle_location") {
-        setVehicles(prev => ({
-          ...prev,
-          [msg.vin]: {
-            ...prev[msg.vin],
-            lat: Number(msg.lat),
-            lng: Number(msg.lng)
-          }
-        }));
-      }
+  /* Measure the space left inside <main> after the header/search bar so the map
+     fills exactly one screen without hardcoding the header or sidebar size. */
+  useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    let frame = 0;
+
+    const measure = () => {
+      const parent = el.parentElement;
+      const parentStyle = parent ? window.getComputedStyle(parent) : null;
+      const parentPaddingBottom = parentStyle
+        ? parseFloat(parentStyle.paddingBottom) || 0
+        : 0;
+
+      const available =
+        window.innerHeight - el.getBoundingClientRect().top - parentPaddingBottom;
+      const next = Math.max(320, Math.floor(available));
+
+      setContainerHeight((prev) => (prev === next ? prev : next));
     };
-    return () => wsRef.current?.close();
+
+    const scheduleMeasure = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(measure);
+      });
+    };
+
+    scheduleMeasure();
+    window.addEventListener("resize", scheduleMeasure);
+    window.addEventListener("orientationchange", scheduleMeasure);
+
+    let observer;
+    if (typeof ResizeObserver !== "undefined" && el.parentElement) {
+      observer = new ResizeObserver(scheduleMeasure);
+      observer.observe(el.parentElement);
+    }
+
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("resize", scheduleMeasure);
+      window.removeEventListener("orientationchange", scheduleMeasure);
+      observer?.disconnect();
+    };
   }, []);
 
   return (
-    <div style={{ height: "100vh", display: "flex", flexDirection: "column" }}>
+    <div
+      ref={containerRef}
+      style={{
+        height: containerHeight ? `${containerHeight}px` : "100%",
+        minHeight: 0,
+        display: "flex",
+        flexDirection: "column",
+        width: "100%",
+        maxWidth: "100%",
+        overflow: "hidden",
+      }}
+    >
       <div
         style={{
            background: "#0b0b0b",
@@ -230,10 +404,11 @@ const selectPlace = async (place) => {
       position: "relative",
     zIndex: 20,
     zIndex: 10000,
+    flexShrink: 0,
           }}
       >
 
-  <div style={{ width: 420, position: "relative" }}>
+  <div style={{ width: "100%", maxWidth: 420, position: "relative" }}>
   <div style={{ display: "flex", position: "relative" }}>
   <input
     value={query}
@@ -339,7 +514,7 @@ const selectPlace = async (place) => {
         </div>
       </div>
 
-      <div style={{ flex: 1 }}>
+      <div style={{ flex: 1, minHeight: 0, position: "relative" }}>
         <MapContainer
           center={[22.9734, 78.6569]}
           zoom={5}
@@ -351,6 +526,8 @@ const selectPlace = async (place) => {
 
         >
           <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+
+          <MapResize containerHeight={containerHeight} />
 
           <SearchController
             place={selectedPlace}
@@ -405,7 +582,9 @@ const selectPlace = async (place) => {
 
     <div className="popup-body">
       <div><span>VIN:</span> {v.vinnumber}</div>
-      <div><span>Phone:</span> {v.phonenumber}</div>
+      {v.phonenumber ? (
+        <div><span>Phone:</span> {v.phonenumber}</div>
+      ) : null}
     </div>
   </div>
 </Popup>
